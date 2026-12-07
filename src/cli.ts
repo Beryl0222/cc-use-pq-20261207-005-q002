@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { auditBatch, coverageBatch, evaluateBatch, explainBatch, queueBatch, regressionBatch, reviewBatch, searchBatch } from './io/workbench.js';
+import { applyBatch, auditBatch, coverageBatch, evaluateBatch, explainBatch, queueBatch,
+  regressionBatch, reviewBatch, rewriteBatch, searchBatch } from './io/workbench.js';
 import { writeAtomic } from './io/documents.js';
 
 interface Arguments {
@@ -15,6 +16,8 @@ interface Arguments {
   claim?: string;
   side?: 'listing' | 'certificate';
   caseId?: string;
+  preserve?: string;
+  edits?: string;
   limit: number;
 }
 
@@ -28,7 +31,8 @@ function parse(argv: string[]): Arguments | undefined {
     options: {
       dictionary: { type: 'string' }, input: { type: 'string' }, output: { type: 'string' },
       labels: { type: 'string' }, previous: { type: 'string' }, reviews: { type: 'string' }, query: { type: 'string' },
-      case: { type: 'string' }, claim: { type: 'string' }, side: { type: 'string' }, limit: { type: 'string' }
+      case: { type: 'string' }, claim: { type: 'string' }, side: { type: 'string' }, limit: { type: 'string' },
+      preserve: { type: 'string' }, edits: { type: 'string' }
     }
   });
   if (args.positionals.length !== 1) {
@@ -48,7 +52,9 @@ function parse(argv: string[]): Arguments | undefined {
     regression: { accept: ['previous'], require: ['previous'] },
     evaluate: { accept: ['labels'], require: ['labels'] },
     review: { accept: ['reviews'], require: ['reviews'] },
-    search: { accept: ['query','case','side','limit'], require: ['query'] }
+    search: { accept: ['query','case','side','limit'], require: ['query'] },
+    rewrite: { accept: ['case','claim','preserve'], require: ['case'] },
+    apply: { accept: ['case','claim','preserve','edits'], require: ['case','edits'] }
   };
   const policy = Object.hasOwn(allowed, command) ? allowed[command] : undefined;
   if (!policy || [...extra].some((key) => !policy.accept.includes(key)) ||
@@ -65,7 +71,8 @@ function parse(argv: string[]): Arguments | undefined {
   return {
     command, dictionary: options.dictionary, input: options.input, output: options.output,
     labels: options.labels, reviews: options.reviews, previous: options.previous, side, query: options.query,
-    caseId: options.case, claim: options.claim, limit: Number(options.limit ?? '10')
+    caseId: options.case, claim: options.claim, preserve: options.preserve, edits: options.edits,
+    limit: Number(options.limit ?? '10')
   };
 }
 
@@ -80,6 +87,8 @@ function help(): string {
     'search      使用 --query 查询原文片段，可限定 --case 和 --side',
     'evaluate    使用 --labels 对照绑定文档版本的人工标注',
     'review      使用 --reviews 按机器报告版本复核声明',
+    'rewrite     用 --case 给出可核对的改写建议，可用 --claim 定位单条声明、--preserve 指定必须保留的公开文本',
+    'apply       用 --case 和 --edits 组合采纳改法，重新核对后生成新文案',
     '提供 --output 时原子写出，否则输出到标准输出'
   ].join('\n') + '\n';
 }
@@ -103,6 +112,12 @@ async function execute(args: Arguments): Promise<string> {
       return reviewBatch(args.input,args.dictionary,args.reviews!);
     case 'evaluate':
       return evaluateBatch(args.input,args.dictionary,args.labels!);
+    case 'rewrite':
+      return rewriteBatch(args.input,args.dictionary,args.caseId!,
+        { claim: args.claim, preserve: args.preserve });
+    case 'apply':
+      return applyBatch(args.input,args.dictionary,args.caseId!,args.edits!,
+        { claim: args.claim, preserve: args.preserve });
     default:
       throw new Error('未知操作');
   }
@@ -117,7 +132,8 @@ export async function main(argv: string[], print: (value: string) => void = (val
   const result = await execute(args);
   if (args.output) {
     await writeAtomic(args.output,result,[args.input,args.dictionary,
-      ...[args.labels,args.reviews,args.previous].filter((value): value is string => value !== undefined)]);
+      ...[args.labels,args.reviews,args.previous,args.preserve,args.edits]
+        .filter((value): value is string => value !== undefined)]);
   } else {
     print(result);
   }

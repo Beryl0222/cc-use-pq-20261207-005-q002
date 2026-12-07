@@ -85,6 +85,47 @@ export function dictionary(value: unknown): DictionaryData {
   return { revision, entries };
 }
 
+export interface PreserveRequest {
+  caseId: string;
+  fragments: string[];
+}
+
+export interface RewriteSelection {
+  caseId: string;
+  packet: string;
+  select: string[];
+}
+
+export function preserveRequest(value: unknown): PreserveRequest {
+  const raw = record(value, '保留要求');
+  keys(raw, ['caseId','fragments']);
+  if (!Array.isArray(raw.fragments) || raw.fragments.length === 0 || raw.fragments.length > 20) {
+    throw new Error('保留片段须为一至二十条');
+  }
+  const fragments = raw.fragments.map((fragment) => lineText(fragment, '保留片段', 200));
+  if (new Set(fragments).size !== fragments.length) {
+    throw new Error('保留片段重复');
+  }
+  return { caseId: identifier(raw.caseId, '核对件编号'), fragments };
+}
+
+export function rewriteSelection(value: unknown): RewriteSelection {
+  const raw = record(value, '改法选择');
+  keys(raw, ['caseId','packet','select']);
+  const packet = lineText(raw.packet, '建议指纹', 64);
+  if (!/^[0-9a-f]{64}$/.test(packet)) {
+    throw new Error('需指定真实建议指纹');
+  }
+  if (!Array.isArray(raw.select) || raw.select.length === 0 || raw.select.length > 50) {
+    throw new Error('需选择一至五十项改法');
+  }
+  const select = raw.select.map((item) => identifier(item, '改法编号'));
+  if (new Set(select).size !== select.length) {
+    throw new Error('改法编号重复');
+  }
+  return { caseId: identifier(raw.caseId, '核对件编号'), packet, select };
+}
+
 export function batchItem(value: unknown): BatchItem {
   const raw = record(value, '待核对件');
   keys(raw, ['caseId','listing','certificate','listingVersion','certificateVersion']);

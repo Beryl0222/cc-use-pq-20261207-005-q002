@@ -8,11 +8,15 @@ import { annotation, score } from '../casebook/annotations.js';
 import { PassageIndex } from '../casebook/retrieval.js';
 import type { SearchFilter } from '../casebook/retrieval.js';
 import { applyReview, readReview } from '../casebook/review.js';
+import { applySelection } from '../rewrite/compose.js';
+import { buildPacket, locatePreserved } from '../rewrite/propose.js';
+import { packetDigest } from '../rewrite/model.js';
 import { Lexicon } from '../text/lexicon.js';
-import { batchItem, dictionary } from './schema.js';
+import { batchItem, dictionary, preserveRequest, rewriteSelection } from './schema.js';
 import type { BatchItem } from './schema.js';
 import { asLines, enforceDistinct, fileJson, fileRows } from './documents.js';
 import type { FileRows } from './documents.js';
+import type { Span } from '../text/source.js';
 
 interface AuditedInput {
   dictionaryRevision: string;
@@ -147,4 +151,55 @@ export async function explainBatch(path: string, dictionaryPath: string, caseId:
   }
   const packet = collectPacket(report,input.value);
   return JSON.stringify(claim ? readPacket(packet,claim,10) : packet,null,2) + '\n';
+}
+
+interface RewriteOptions {
+  claim?: string;
+  preserve?: string;
+}
+
+async function loadCase(path: string, dictionaryPath: string, caseId: string) {
+  const data = dictionary(await fileJson(dictionaryPath));
+  const auditor = new Auditor(data);
+  const rows = noInputErrors(enforceDistinct(await fileRows(path, batchItem), (item) => item.caseId), '核对件');
+  const item = rows.find((row) => row.caseId === caseId);
+  if (!item) {
+    throw new Error('核对件不在提交范围：' + caseId);
+  }
+  const report = auditor.audit(item);
+  verifyEvidence(report, item);
+  return { data, auditor, item, report };
+}
+
+async function loadPreserved(path: string | undefined, item: BatchItem): Promise<Span[]> {
+  if (!path) {
+    return [];
+  }
+  return locatePreserved(item, preserveRequest(await fileJson(path)));
+}
+
+export async function rewriteBatch(
+  path: string, dictionaryPath: string, caseId: string, options: RewriteOptions
+): Promise<string> {
+  const { data, auditor, item, report } = await loadCase(path, dictionaryPath, caseId);
+  const preserved = await loadPreserved(options.preserve, item);
+  const packet = buildPacket({ item, report, auditor, dictionary: data, preserved, focus: options.claim });
+  return JSON.stringify(packet, null, 2) + '\n';
+}
+
+export async function applyBatch(
+  path: string, dictionaryPath: string, caseId: string, editsPath: string, options: RewriteOptions
+): Promise<string> {
+  const { data, auditor, item, report } = await loadCase(path, dictionaryPath, caseId);
+  const selection = rewriteSelection(await fileJson(editsPath));
+  if (selection.caseId !== caseId) {
+    throw new Error('改法选择与核对件不符：' + selection.caseId);
+  }
+  const preserved = await loadPreserved(options.preserve, item);
+  const packet = buildPacket({ item, report, auditor, dictionary: data, preserved, focus: options.claim });
+  if (packetDigest(packet) !== selection.packet) {
+    throw new Error('原文、鉴定结论或保留要求在预览后已变化，需重新生成并确认建议');
+  }
+  const result = applySelection({ item, report, auditor, preserved }, packet, selection.select);
+  return JSON.stringify(result, null, 2) + '\n';
 }
